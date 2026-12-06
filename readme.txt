@@ -4,7 +4,7 @@ Tags: polylang, ai translation, automatic translation, translation, chatgpt
 Requires at least: 6.8
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 4.27.0
+Stable tag: 4.28.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -254,6 +254,19 @@ No other external requests are made. The plugin sends no usage data to the plugi
 
 == Changelog ==
 
+= 4.28.0 =
+
+**What's New**
+
+* Removed the Community tab and Roundtable integration for a cleaner interface
+
+**Bug Fixes**
+
+* Fixed an issue where some strings were not being translated properly
+* Improved handling of line-break placeholders in translations
+* Prevented slow translation fields from causing delays or loops
+* Enabled long posts to complete translation by processing each section separately
+
 = 4.27.0 =
 
 **What's New**
@@ -389,13 +402,6 @@ No other external requests are made. The plugin sends no usage data to the plugi
 
 * Fixed compatibility to allow activation alongside Polylang Pro again
 * Fixed translation snapshot handling to improve stability
-
-= 4.21.3 =
-
-**Bug Fixes**
-
-* Fixed translation of component blocks in Gutenberg content for better accuracy.
-* Fixed issue with source text freezing during batch translations to ensure smooth processing.
 
 = Older versions =
 

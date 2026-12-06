@@ -66,7 +66,16 @@ class Translator {
 
         $system_prompt = $this->build_system_prompt( $from, $to, $context );
 
-        $json_input  = \wp_json_encode( $items, JSON_UNESCAPED_UNICODE );
+        // Send under non-numeric keys (s0, s1, ...): numeric keys encode as a
+        // JSON array, which has no keys to echo back (the model then keys by
+        // source string) and which providers reject as schema properties.
+        $keys = \array_keys( $items );
+        $wire = array();
+        foreach ( \array_values( $items ) as $n => $text ) {
+            $wire[ 's' . $n ] = $text;
+        }
+
+        $json_input  = \wp_json_encode( $wire, JSON_UNESCAPED_UNICODE );
         $user_prompt = "Translate the string values in the following JSON object. Return ONLY a valid JSON object with the same keys and the translated values. Do not add any explanation.\n\n{$json_input}";
 
         $messages = array(
@@ -74,7 +83,10 @@ class Translator {
             array( 'role' => 'user',   'content' => $user_prompt ),
         );
 
-        $response = $this->ai_client->chat_completion( $messages );
+        $response = $this->ai_client->chat_completion(
+            $messages,
+            array( 'response_format' => $this->map_schema( \array_keys( $wire ) ) ),
+        );
 
         $raw = $response['choices'][0]['message']['content'] ?? '';
         $raw = \trim( $raw );
@@ -91,7 +103,35 @@ class Translator {
             throw new \Exception( 'translate_map: AI response is not a valid JSON object. Raw: ' . \mb_substr( $raw, 0, 200 ) );
         }
 
-        return $decoded;
+        // Back to the caller's keys. A key the model left out stays absent.
+        $translated = array();
+        foreach ( $keys as $n => $key ) {
+            if ( isset( $decoded[ 's' . $n ] ) ) {
+                $translated[ $key ] = $decoded[ 's' . $n ];
+            }
+        }
+        return $translated;
+    }
+
+    /**
+     * Schema requiring exactly the given keys, each a string. Providers
+     * enforce it (OpenAI json_schema, Gemini responseSchema, Claude forced
+     * tool), so the model cannot invent keys of its own.
+     *
+     * @param array<int, string> $keys Non-numeric wire keys (s0, s1, ...).
+     * @return array<string, mixed> response_format value for chat_completion().
+     */
+    private function map_schema( array $keys ): array {
+        return array(
+            'name'   => 'string_translations',
+            'schema' => array(
+                'additionalProperties' => false,
+                'properties'           => \array_fill_keys( $keys, array( 'type' => 'string' ) ),
+                'required'             => $keys,
+                'type'                 => 'object',
+            ),
+            'strict' => true,
+        );
     }
 
     /**
@@ -270,7 +310,7 @@ class Translator {
                 'prompt'    => $prompt,
                 'lang_from' => $from,
                 'lang_to'   => $to,
-                'context'   => $context,
+                'context'   => $this->loggable_context( $context ),
             ),
         );
 
@@ -290,6 +330,28 @@ class Translator {
         $to_name   = $this->language_manager->get_language_name( $to );
 
         return "You are a professional translator for WordPress websites. Translate content from {$from_name} ({$from}) to {$to_name} ({$to}) accurately while maintaining the original tone and meaning. Do not translate or alter URLs, file paths, email addresses, shortcodes, or code — reproduce them exactly.";
+    }
+
+    /**
+     * Context for a debug log event, without the batch_state and source snapshot.
+     *
+     * Those carry every patch and the whole source document (~37 KB per line),
+     * which filled a customer's debug log within the hour (issue #619).
+     *
+     * @param array<string, mixed> $context Context data.
+     * @return array<string, mixed> Context with only the batch position of batch_state.
+     */
+    private function loggable_context( array $context ): array {
+        $state = $context['batch_state'] ?? null;
+        unset( $context['batch_state'], $context['source_content'] );
+        if ( ! \is_array( $state ) ) {
+            return $context;
+        }
+
+        $context['next_batch']    = $state['next_batch'] ?? null;
+        $context['total_batches'] = $state['total_batches'] ?? null;
+
+        return $context;
     }
 
     /**
@@ -355,7 +417,7 @@ class Translator {
                 'message_count' => \count( $messages ),
                 'lang_from'     => $from,
                 'lang_to'       => $to,
-                'context'       => $context,
+                'context'       => $this->loggable_context( $context ),
             ),
         );
 
@@ -392,7 +454,7 @@ class Translator {
                 'prompt'       => $prompt,
                 'text_length'  => \mb_strlen( $text ),
                 'text_preview' => \mb_substr( $text, 0, 100 ),
-                'context'      => $context,
+                'context'      => $this->loggable_context( $context ),
             ),
         );
 

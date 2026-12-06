@@ -186,14 +186,18 @@ class Translation_Status_Builder_Service {
             return null;
         }
 
+        // Unit state (Lean_Job_Worker): the field in flight sits under 'continuations'.
         $state = \json_decode( $batch_state_json, true );
-        if ( ! \is_array( $state ) || ! isset( $state['total_batches'] ) ) {
+        $field = \is_array( $state ) && \is_array( $state['continuations'] ?? null )
+            ? \reset( $state['continuations'] )
+            : null;
+        if ( ! \is_array( $field ) || ! isset( $field['total_batches'] ) ) {
             return null;
         }
 
         return array(
-            'completed' => (int) ( $state['next_batch'] ?? 0 ),
-            'total'     => (int) $state['total_batches'],
+            'completed' => (int) ( $field['next_batch'] ?? 0 ),
+            'total'     => (int) $field['total_batches'],
         );
     }
 

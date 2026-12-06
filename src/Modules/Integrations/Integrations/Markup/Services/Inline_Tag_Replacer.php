@@ -231,6 +231,7 @@ class Inline_Tag_Replacer {
      */
     public function restore( string $text, array $tag_map ): string {
         $text = $this->strip_dropped( $text, $tag_map );
+        $text = $this->add_missing_slashes( $text, $tag_map );
 
         // Restore self-closing tags.
         $result = \preg_replace_callback(
@@ -316,12 +317,7 @@ class Inline_Tag_Replacer {
         // Check that all non-self-closing tags have both opening and closing.
         foreach ( $tag_map as $id => $info ) {
             if ( $info['self_closing'] ) {
-                // Self-closing: should have ⟨N/⟩.
-                $self_close_pattern = '/' . \preg_quote(
-                    self::PLACEHOLDER_OPEN,
-                    '/',
-                ) . $id . '\/' . \preg_quote( self::PLACEHOLDER_CLOSE, '/' ) . '/';
-                if ( ! \preg_match( $self_close_pattern, $text ) ) {
+                if ( ! $this->has_self_close( (int) $id, $text ) ) {
                     return false;
                 }
             } else {
@@ -444,8 +440,7 @@ class Inline_Tag_Replacer {
         $close_q = \preg_quote( self::PLACEHOLDER_CLOSE, '/' );
 
         if ( $self_closing ) {
-            $present = 1 === \preg_match( '/' . $open_q . $id . '\/' . $close_q . '/', $text );
-            return $present ? 'ok' : 'corrupt';
+            return $this->has_self_close( $id, $text ) ? 'ok' : 'corrupt';
         }
 
         $has_open  = 1 === \preg_match( '/' . $open_q . $id . $close_q . '/', $text );
@@ -458,6 +453,48 @@ class Inline_Tag_Replacer {
             return 'drop';
         }
         return 'corrupt';
+    }
+
+    /**
+     * Rewrite ⟨N⟩ to ⟨N/⟩ for self-closing ids the model wrote without the slash.
+     *
+     * @param string                                                            $text    Translated text with placeholders.
+     * @param array<int, array{tag: string, attrs: string, self_closing: bool}> $tag_map Original tag map.
+     * @return string Text with every self-closing placeholder in ⟨N/⟩ form.
+     */
+    private function add_missing_slashes( string $text, array $tag_map ): string {
+        foreach ( $tag_map as $id => $info ) {
+            $close = self::PLACEHOLDER_OPEN . '/' . $id . self::PLACEHOLDER_CLOSE;
+            if ( ! $info['self_closing'] || \str_contains( $text, $close ) ) {
+                continue;
+            }
+            $text = \str_replace(
+                self::PLACEHOLDER_OPEN . $id . self::PLACEHOLDER_CLOSE,
+                self::PLACEHOLDER_OPEN . $id . '/' . self::PLACEHOLDER_CLOSE,
+                $text,
+            );
+        }
+
+        return $text;
+    }
+
+    /**
+     * Whether a self-closing id is present: ⟨N/⟩, or ⟨N⟩ with no ⟨/N⟩.
+     *
+     * Models sometimes drop the slash of a self-closing placeholder (e.g.
+     * a <br> returned as ⟨4⟩). Without a matching close it is still an
+     * unambiguous single tag, and restore() turns ⟨N⟩ back into the tag.
+     *
+     * @param int    $id   Placeholder id.
+     * @param string $text Translated text with placeholders.
+     */
+    private function has_self_close( int $id, string $text ): bool {
+        $open  = self::PLACEHOLDER_OPEN . $id . self::PLACEHOLDER_CLOSE;
+        $close = self::PLACEHOLDER_OPEN . '/' . $id . self::PLACEHOLDER_CLOSE;
+        $self  = self::PLACEHOLDER_OPEN . $id . '/' . self::PLACEHOLDER_CLOSE;
+
+        return \str_contains( $text, $self )
+            || ( \str_contains( $text, $open ) && ! \str_contains( $text, $close ) );
     }
 
     /**

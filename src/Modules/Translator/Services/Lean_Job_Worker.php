@@ -43,7 +43,19 @@ class Lean_Job_Worker {
      */
     protected const MAX_CLAIMS_PER_INVOCATION = 50;
 
+    /**
+     * Seconds an invocation may translate before it checkpoints its unit.
+     *
+     * Action Scheduler fails a worker after 300 s, and everything it finished
+     * in memory is lost with it, so a post with many slow fields looped
+     * forever (issue #619). Budget plus one provider call (AI_Client timeout
+     * 120 s) stays below that limit. Filterable via pllat_worker_time_budget.
+     */
+    protected const TIME_BUDGET = 120;
+
     private int $current_run_id = 0;
+
+    private float $started_at = 0.0;
 
     private string $current_instructions = '';
 
@@ -61,9 +73,12 @@ class Lean_Job_Worker {
         protected Run_Completion_Service $completion_service,
         protected Claim_Lifecycle $claim_lifecycle,
         protected Activity_Writer $activity_writer,
-    ) {}
+    ) {
+        $this->started_at = \microtime( true );
+    }
 
     public function run( int $run_id ): void {
+        $this->started_at     = \microtime( true );
         $this->current_run_id = $run_id;
         $spec                 = $this->run_service->get_spec( $run_id );
         if ( null === $spec ) {
@@ -289,7 +304,10 @@ class Lean_Job_Worker {
      * @return array<string, mixed> reference => translated value
      */
     protected function translate_fields( array $unit, array $gap_fields ): array {
+        $state        = $this->unit_batch_state( $unit );
         $translations = array();
+        $finished     = array();
+        $progressed   = false;
         foreach ( $gap_fields as $reference ) {
             $reference = (string) $reference;
             $source    = $this->read_source_field( $unit, $reference );
@@ -304,18 +322,42 @@ class Lean_Job_Worker {
             if ( ! $is_translatable ) {
                 continue;
             }
-            $translations[ $reference ] = $this->field_translator->process_field(
-                $reference,
-                $source,
-                (string) $unit['source_lang'],
-                (string) $unit['target_lang'],
-                array(
-                    'batch_state'  => $unit['batch_state'] ?? null,
-                    'source_id'    => (int) $unit['source_id'],
-                    'source_kind'  => (string) $unit['source_kind'],
-                    'instructions' => $this->current_instructions,
-                ),
+            $source_hash = $this->field_hash_service->hash_value( $source );
+            $earlier     = $state['finished'][ $reference ] ?? null;
+            if ( \is_array( $earlier ) && ( $earlier['source_hash'] ?? null ) === $source_hash ) {
+                // Finished in an earlier invocation of this unit: reuse, never re-send.
+                $translations[ $reference ] = $earlier['value'];
+                $finished[ $reference ]     = $earlier;
+                continue;
+            }
+            if ( $progressed && $this->over_time_budget() ) {
+                // Checkpoint: persist what is done, the next worker continues.
+                // Only after a field reached the provider, so progress is monotonic.
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- control-flow exception carrying persisted batch state, not a message.
+                throw $this->unit_continuation( $finished, array() );
+            }
+            try {
+                $translations[ $reference ] = $this->field_translator->process_field(
+                    $reference,
+                    $source,
+                    (string) $unit['source_lang'],
+                    (string) $unit['target_lang'],
+                    array(
+                        'batch_state'  => $state['continuations'][ $reference ] ?? null,
+                        'source_id'    => (int) $unit['source_id'],
+                        'source_kind'  => (string) $unit['source_kind'],
+                        'instructions' => $this->current_instructions,
+                    ),
+                );
+            } catch ( \PLLAT\Translator\Exceptions\Batch_Continuation_Exception $e ) {
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- control-flow exception carrying persisted batch state, not a message.
+                throw $this->unit_continuation( $finished, array( $reference => $e->get_batch_state() ) );
+            }
+            $finished[ $reference ] = array(
+                'source_hash' => $source_hash,
+                'value'       => $translations[ $reference ],
             );
+            $progressed             = $progressed || ! $this->field_translator->is_bypassed( $reference );
             if ( $this->current_run_id <= 0 ) {
                 continue;
             }
@@ -323,6 +365,71 @@ class Lean_Job_Worker {
             $this->rate_limiter->increment( $this->current_run_id );
         }
         return $translations;
+    }
+
+    /**
+     * The unit's persisted continuation state.
+     *
+     * One claim carries the state of the whole unit: the fields already
+     * finished in earlier invocations ('finished', reference => source_hash +
+     * value) and the parked state of the multi-batch field in flight
+     * ('continuations', reference => Translation_Batch_Service state). A
+     * single per-claim field slot made two multi-batch fields overwrite each
+     * other's state and loop forever (issue #619). State in the pre-#619
+     * shape restarts the unit.
+     *
+     * @param array<string, mixed> $unit The claimed unit.
+     * @return array{continuations: array<string, mixed>, finished: array<string, mixed>}
+     */
+    private function unit_batch_state( array $unit ): array {
+        $state         = $unit['batch_state'] ?? null;
+        $is_unit_state = \is_array( $state )
+            && \is_array( $state['continuations'] ?? null )
+            && \is_array( $state['finished'] ?? null );
+        if ( ! $is_unit_state ) {
+            return array(
+                'continuations' => array(),
+                'finished'      => array(),
+            );
+        }
+
+        return $state;
+    }
+
+    /**
+     * Whether this invocation has used up its time budget.
+     */
+    private function over_time_budget(): bool {
+        /**
+         * Filters the seconds a worker invocation may translate before it checkpoints its unit.
+         *
+         * @param int $budget Seconds. Default 120.
+         */
+        $budget = (int) \apply_filters( 'pllat_worker_time_budget', self::TIME_BUDGET );
+
+        return \microtime( true ) - $this->started_at >= $budget;
+    }
+
+    /**
+     * Wrap the unit's progress into a continuation the worker persists.
+     *
+     * $continuations holds the parked field's batch state, or nothing when
+     * the unit checkpoints on the time budget between fields. Fields the
+     * provider bypassed are left out: they cost no call and are re-processed
+     * on resume, so record_outcome() still sees them as bypassed.
+     *
+     * @param array<string, mixed> $finished      reference => source_hash + value.
+     * @param array<string, mixed> $continuations reference => Translation_Batch_Service state.
+     */
+    private function unit_continuation( array $finished, array $continuations ): \PLLAT\Translator\Exceptions\Batch_Continuation_Exception {
+        $bypassed = \array_flip( $this->field_translator->take_bypassed() );
+
+        return new \PLLAT\Translator\Exceptions\Batch_Continuation_Exception(
+            array(
+                'continuations' => $continuations,
+                'finished'      => \array_diff_key( $finished, $bypassed ),
+            ),
+        );
     }
 
     /**

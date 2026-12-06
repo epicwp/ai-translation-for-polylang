@@ -37,17 +37,6 @@
             'aliases' => array(),
             'dev_requirement' => false,
         ),
-        'epicwp/wp-roundtable' => array(
-            'pretty_version' => 'dev-main',
-            'version' => 'dev-main',
-            'reference' => '0bcdf101342580d904e9015f0b2e7c1bc00b3d0d',
-            'type' => 'library',
-            'install_path' => __DIR__ . '/../epicwp/wp-roundtable',
-            'aliases' => array(
-                0 => '9999999-dev',
-            ),
-            'dev_requirement' => false,
-        ),
         'guzzlehttp/guzzle' => array(
             'pretty_version' => '7.8.2',
             'version' => '7.8.2.0',

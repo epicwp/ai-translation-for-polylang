@@ -60,6 +60,15 @@ class Field_Translator {
     }
 
     /**
+     * Whether process_field() returned for this reference without calling the provider.
+     *
+     * @param string $reference Field reference.
+     */
+    public function is_bypassed( string $reference ): bool {
+        return \in_array( $reference, $this->bypassed, true );
+    }
+
+    /**
      * Translate a single field value.
      *
      * @param string               $reference Reference key (e.g. 'post_title', '_meta|key').

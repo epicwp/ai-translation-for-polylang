@@ -289,7 +289,10 @@ class AI_Client {
         $body    = \wp_json_encode( $params );
         $timeout = (int) \apply_filters(
             'pllat_ai_client_timeout',
-            300,
+            // Below Action Scheduler's 300 s worker timeout with room for
+            // Lean_Job_Worker::TIME_BUDGET, so one slow call cannot take the
+            // whole worker down (issue #619).
+            120,
             array(
                 'provider'     => $this->base_url,
                 'model'        => $this->model,
